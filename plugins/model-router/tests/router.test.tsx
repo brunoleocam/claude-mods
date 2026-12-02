@@ -191,3 +191,26 @@ test('o rodapé colorido é desenhado na conversa', async ($, on) => {
     await ui.unmount()
   }
 })
+
+test('a porcentagem do contexto usa a janela de auto-compactação', async ($, on) => {
+  mock.store(on)
+  mock.clock(on)
+  on('command.register', () => ({ value: { command: 'router' } }))
+  on('session.usage', (_, e) => ({
+    value: {
+      startedAt: 0,
+      context: {
+        tokens: 200_000,
+        window: 1_000_000,
+        ...(e.breakdown ? { breakdown: { rawMaxTokens: 400_000 } } : {}),
+      },
+      rateLimits: [],
+    },
+  }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /200k \(50%\)/ })).toBeDefined()
+  await ui.unmount()
+})

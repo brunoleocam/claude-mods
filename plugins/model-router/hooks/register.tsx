@@ -36,6 +36,28 @@ async function logFilePath($: EngineInterface): Promise<string | null> {
   return home ? `${home.replace(/[\\/]+$/, '')}/.claude/model-router-log.json` : null
 }
 
+// A janela em que o auto-compact roda (a "Auto-compact window" do /context),
+// que pode ser menor que a do modelo: hoje 400k num modelo de 1M. A conta é
+// local e guardada por alguns minutos, porque a faixa redesenha a cada 30 s.
+const COMPACT_TTL_MS = 5 * 60 * 1000
+let compactCache: { at: number; modelWindow: number; window: number } | null = null
+
+async function compactWindow($: EngineInterface, modelWindow: number): Promise<number> {
+  const now = await $.clock.now()
+  if (compactCache && compactCache.modelWindow === modelWindow && now - compactCache.at < COMPACT_TTL_MS) {
+    return compactCache.window
+  }
+  let window = modelWindow
+  try {
+    const raw = (await $.session.usage({ breakdown: 'summary' })).context.breakdown?.rawMaxTokens
+    if (raw && raw > 0) window = modelWindow > 0 ? Math.min(raw, modelWindow) : raw
+  } catch {
+    // sem detalhamento: fica a janela do modelo
+  }
+  compactCache = { at: now, modelWindow, window }
+  return window
+}
+
 /** Chama o modelo atual sobre a conversa (cache compartilhado); sem conversa, o Opus em medium. */
 async function analyze($: EngineInterface, prompt: string) {
   const forked = await $.model.fork({ prompt })
@@ -136,7 +158,7 @@ export const register: Register = on => {
         model: prettyModel(sessionModel),
         effort,
         ctxTokens: usage.context.tokens ?? 0,
-        ctxWindow: usage.context.window,
+        ctxWindow: await compactWindow($, usage.context.window),
         cacheMinLeft,
       }))
     } catch {
@@ -353,7 +375,8 @@ export const register: Register = on => {
 
     const { context } = await $.session.usage()
     const ctx = context.tokens ?? 0
-    const ctxPct = context.window > 0 ? Math.round((ctx / context.window) * 100) : null
+    const ctxWindow = await compactWindow($, context.window)
+    const ctxPct = ctxWindow > 0 ? Math.round((ctx / ctxWindow) * 100) : null
     const last = await read($, lastActivity)
     const left = last === null ? null : last + CACHE_TTL_MS - (await $.clock.now())
     const cacheText = left === null ? '—' : left <= 0 ? 'expirado' : fmtMinutes(left)
@@ -388,7 +411,7 @@ export const register: Register = on => {
         )}
         <Box flexDirection="row" flexWrap="wrap">
           <Text dimColor>contexto </Text>
-          <Text color={COLOR[ctxLevel(ctx, context.window)]}>
+          <Text color={COLOR[ctxLevel(ctx, ctxWindow)]}>
             {fmtTokens(ctx)}
             {ctxPct !== null ? ` (${ctxPct}%)` : ''}
           </Text>
